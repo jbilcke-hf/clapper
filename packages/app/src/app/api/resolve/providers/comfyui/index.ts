@@ -47,17 +47,31 @@ export async function resolveSegment(
   ).init()
 
   if (
-    [ClapSegmentCategory.IMAGE, ClapSegmentCategory.VIDEO].includes(
-      request.segment.category
-    )
+    [
+      ClapSegmentCategory.IMAGE,
+      ClapSegmentCategory.VIDEO,
+      ClapSegmentCategory.SOUND,
+      ClapSegmentCategory.VOICE,
+      ClapSegmentCategory.MUSIC,
+      ClapSegmentCategory.DIALOGUE,
+    ].includes(request.segment.category)
   ) {
     const clapWorkflow = {
       [ClapSegmentCategory.IMAGE]: request.settings.imageGenerationWorkflow,
       [ClapSegmentCategory.VIDEO]: request.settings.videoGenerationWorkflow,
+      [ClapSegmentCategory.SOUND]: request.settings.soundGenerationWorkflow,
+      [ClapSegmentCategory.VOICE]: request.settings.voiceGenerationWorkflow,
+      [ClapSegmentCategory.MUSIC]: request.settings.musicGenerationWorkflow,
+      [ClapSegmentCategory.DIALOGUE]: request.settings.voiceGenerationWorkflow,
     }[request.segment.category]
 
     if (
-      clapWorkflow.category === ClapWorkflowCategory.IMAGE_GENERATION &&
+      [
+        ClapWorkflowCategory.IMAGE_GENERATION,
+        ClapWorkflowCategory.SOUND_GENERATION,
+        ClapWorkflowCategory.VOICE_GENERATION,
+        ClapWorkflowCategory.MUSIC_GENERATION,
+      ].includes(clapWorkflow.category) &&
       !clapWorkflow.inputValues[ClapperComfyUiInputIds.PROMPT]
     ) {
       throw new Error(
@@ -84,9 +98,26 @@ export async function resolveSegment(
       )
     })
 
+    let positivePrompt = request.prompts.image.positive
+    let negativePrompt = request.prompts.image.negative
+
+    if (request.segment.category === ClapSegmentCategory.SOUND) {
+      positivePrompt = request.prompts.audio.positive || request.segment.prompt || ''
+      negativePrompt = request.prompts.audio.negative || ''
+    } else if (request.segment.category === ClapSegmentCategory.MUSIC) {
+      positivePrompt = request.prompts.music.positive || request.segment.prompt || ''
+      negativePrompt = request.prompts.music.negative || ''
+    } else if (
+      request.segment.category === ClapSegmentCategory.VOICE ||
+      request.segment.category === ClapSegmentCategory.DIALOGUE
+    ) {
+      positivePrompt = request.prompts.voice.positive || request.segment.prompt || ''
+      negativePrompt = request.prompts.voice.negative || ''
+    }
+
     const mainInputs = [
-      [ClapperComfyUiInputIds.PROMPT, request.prompts.image.positive],
-      [ClapperComfyUiInputIds.NEGATIVE_PROMPT, request.prompts.image.negative],
+      [ClapperComfyUiInputIds.PROMPT, positivePrompt],
+      [ClapperComfyUiInputIds.NEGATIVE_PROMPT, negativePrompt],
       [ClapperComfyUiInputIds.WIDTH, request.meta.width],
       [ClapperComfyUiInputIds.HEIGHT, request.meta.height],
       [ClapperComfyUiInputIds.SEED, generateSeed()],
@@ -138,10 +169,23 @@ export async function resolveSegment(
         return (
           rawOutput[ClapperComfyUiInputIds.OUTPUT]?.videos ||
           rawOutput[ClapperComfyUiInputIds.OUTPUT]?.gifs ||
-          rawOutput[ClapperComfyUiInputIds.OUTPUT]?.images
+          rawOutput[ClapperComfyUiInputIds.OUTPUT]?.images ||
+          []
+        ).map((asset: any) => api.getPathImage(asset))
+      } else if (
+        clapWorkflow.category == ClapWorkflowCategory.SOUND_GENERATION ||
+        clapWorkflow.category == ClapWorkflowCategory.VOICE_GENERATION ||
+        clapWorkflow.category == ClapWorkflowCategory.MUSIC_GENERATION
+      ) {
+        return (
+          rawOutput[ClapperComfyUiInputIds.OUTPUT]?.audio ||
+          rawOutput[ClapperComfyUiInputIds.OUTPUT]?.audios ||
+          rawOutput[ClapperComfyUiInputIds.OUTPUT]?.files ||
+          rawOutput[ClapperComfyUiInputIds.OUTPUT]?.images ||
+          []
         ).map((asset: any) => api.getPathImage(asset))
       } else {
-        return rawOutput[ClapperComfyUiInputIds.OUTPUT]?.images.map(
+        return (rawOutput[ClapperComfyUiInputIds.OUTPUT]?.images || []).map(
           (img: any) => api.getPathImage(img)
         )
       }
@@ -152,7 +196,7 @@ export async function resolveSegment(
 
     const assetPath = assetPaths.at(0)
     if (!assetPath) {
-      throw new Error(`failed to run the pipeline (no image)`)
+      throw new Error(`failed to run the pipeline (no output asset)`)
     }
 
     // TODO: check what the imagePath looks like exactly
