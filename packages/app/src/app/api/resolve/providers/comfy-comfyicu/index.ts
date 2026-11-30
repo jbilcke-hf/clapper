@@ -2,10 +2,15 @@ import { ResolveRequest } from '@aitube/clapper-services'
 import {
   ClapSegmentCategory,
   ClapSegmentStatus,
+  ClapWorkflow,
+  generateSeed,
   getClapAssetSourceType,
 } from '@aitube/clap'
 import { TimelineSegment } from '@aitube/timeline'
 import { decodeOutput } from '@/lib/utils/decodeOutput'
+import { getWorkflowInputValues } from '../getWorkflowInputValues'
+import { ComfyUIWorkflowApiGraph } from '../comfyui/graph'
+import { ClapperComfyUiInputIds } from '../comfyui/types'
 import {
   ComfyIcuApiRequestRunWorkflow,
   ComfyIcuApiResponseWorkflowStatus,
@@ -59,6 +64,78 @@ export async function pollComfyIcuRun(
   throw new Error(`Comfy.icu run ${runId} timed out after ${maxTimeoutMs}ms`)
 }
 
+function getPromptsForRequest(request: ResolveRequest): {
+  positive: string
+  negative: string
+} {
+  switch (request.segment.category) {
+    case ClapSegmentCategory.SOUND:
+      return {
+        positive: request.prompts.audio.positive || request.segment.prompt || '',
+        negative: request.prompts.audio.negative || '',
+      }
+    case ClapSegmentCategory.MUSIC:
+      return {
+        positive: request.prompts.music.positive || request.segment.prompt || '',
+        negative: request.prompts.music.negative || '',
+      }
+    case ClapSegmentCategory.VOICE:
+    case ClapSegmentCategory.DIALOGUE:
+      return {
+        positive: request.prompts.voice.positive || request.segment.prompt || '',
+        negative: request.prompts.voice.negative || '',
+      }
+    default:
+      return {
+        positive: request.prompts.image.positive || request.segment.prompt || '',
+        negative: request.prompts.image.negative || '',
+      }
+  }
+}
+
+function buildComfyIcuPromptPayload(
+  clapWorkflow: ClapWorkflow,
+  request: ResolveRequest
+): string {
+  if (!ComfyUIWorkflowApiGraph.isValidWorkflow(clapWorkflow.data)) {
+    return clapWorkflow.data
+  }
+
+  const graph = ComfyUIWorkflowApiGraph.fromString(clapWorkflow.data)
+  const { workflowDefaultValues, workflowValues } =
+    getWorkflowInputValues(clapWorkflow)
+  const safeWorkflowValues = (workflowValues || {}) as Record<string, any>
+  const { positive, negative } = getPromptsForRequest(request)
+
+  for (const field of clapWorkflow.inputFields || []) {
+    const val = safeWorkflowValues[field.id] ?? workflowDefaultValues[field.id]
+    if (val !== undefined) {
+      graph.setInputValue(field.id, val, { ignoreErrors: true })
+    }
+  }
+
+  const mainInputs: Array<[ClapperComfyUiInputIds, any]> = [
+    [ClapperComfyUiInputIds.PROMPT, positive],
+    [ClapperComfyUiInputIds.NEGATIVE_PROMPT, negative],
+    [ClapperComfyUiInputIds.WIDTH, request.meta.width],
+    [ClapperComfyUiInputIds.HEIGHT, request.meta.height],
+    [ClapperComfyUiInputIds.SEED, generateSeed()],
+    [
+      ClapperComfyUiInputIds.IMAGE,
+      request.prompts.video?.image?.split(';base64,')?.[1],
+    ],
+  ]
+
+  for (const [inputId, value] of mainInputs) {
+    const mapped = safeWorkflowValues[inputId] as { id?: string } | undefined
+    if (mapped?.id && mapped.id !== ClapperComfyUiInputIds.NULL && value !== undefined) {
+      graph.setInputValue(mapped.id, value, { ignoreErrors: true })
+    }
+  }
+
+  return graph.toString()
+}
+
 export async function resolveSegment(
   request: ResolveRequest
 ): Promise<TimelineSegment> {
@@ -90,7 +167,7 @@ export async function resolveSegment(
 
   const payload: ComfyIcuApiRequestRunWorkflow = {
     workflow_id: workflowId,
-    prompt: clapWorkflow.data,
+    prompt: buildComfyIcuPromptPayload(clapWorkflow, request),
     files: {},
   }
 
@@ -129,12 +206,14 @@ export async function resolveSegment(
   )
 
   const outputFiles = completedRun.output || []
-  const firstOutput = outputFiles[0]
-  if (!firstOutput || !firstOutput.url) {
+  const firstOutput = outputFiles[0] as any
+  const outputUrl =
+    typeof firstOutput === 'string' ? firstOutput : firstOutput?.url
+  if (!outputUrl) {
     throw new Error(`Comfy.icu run completed but produced no output files`)
   }
 
-  const assetUrl = await decodeOutput(firstOutput.url)
+  const assetUrl = await decodeOutput(outputUrl)
   segment.assetUrl = assetUrl
   segment.assetSourceType = getClapAssetSourceType(assetUrl)
   segment.status = ClapSegmentStatus.COMPLETED
