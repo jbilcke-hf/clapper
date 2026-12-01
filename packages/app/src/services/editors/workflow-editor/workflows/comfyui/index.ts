@@ -8,6 +8,7 @@ import {
 import { genericImage, genericPrompt } from '../common/defaultValues'
 import { text_to_image_demo_workflow } from '../common/comfyui/text_to_image_demo_workflow'
 import { useSettings } from '@/services'
+import { convertComfyUiWorkflowApiToClapWorkflow } from '@/app/api/resolve/providers/comfyui/convertComfyUiWorkflowApiToClapWorkflow'
 
 // ------------------------------------------------------------------------------
 // if a user is already using one of those workflows and you change its settings,
@@ -44,8 +45,47 @@ export const comfyuiWorkflows: ClapWorkflow[] = [
 // note: we should be careful because there is a 10 Mb for the local storage,
 // I think.
 // so users should not put too much stuff in here
+
+/**
+ * Try to convert a raw ComfyUI workflow API JSON string (as stored in the
+ * settings, eg. `comfyWorkflowForSound`) into a proper ClapWorkflow,
+ * with the @clapper/* input mappings required by the resolver.
+ * Returns null if the data is empty or invalid.
+ */
+function convertRawComfyUiWorkflow(
+  rawWorkflow: string,
+  category: ClapWorkflowCategory
+): ClapWorkflow | null {
+  try {
+    const parsed = JSON.parse(rawWorkflow || '')
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !Object.keys(parsed).length
+    ) {
+      return null
+    }
+    return convertComfyUiWorkflowApiToClapWorkflow(rawWorkflow, category)
+  } catch {
+    return null
+  }
+}
+
 export async function getDynamicComfyuiWorkflows(): Promise<ClapWorkflow[]> {
   const settings = useSettings.getState()
+
+  const voiceWorkflow = convertRawComfyUiWorkflow(
+    settings.comfyWorkflowForVoice,
+    ClapWorkflowCategory.VOICE_GENERATION
+  )
+  const soundWorkflow = convertRawComfyUiWorkflow(
+    settings.comfyWorkflowForSound,
+    ClapWorkflowCategory.SOUND_GENERATION
+  )
+  const musicWorkflow = convertRawComfyUiWorkflow(
+    settings.comfyWorkflowForMusic,
+    ClapWorkflowCategory.MUSIC_GENERATION
+  )
 
   const workflows: ClapWorkflow[] = [
     {
@@ -88,7 +128,7 @@ export async function getDynamicComfyuiWorkflows(): Promise<ClapWorkflow[]> {
         [genericImage.id]: genericImage.defaultValue,
       },
     },
-    {
+    voiceWorkflow || {
       id: 'comfyui://settings.comfyWorkflowForVoice',
       label: 'Custom Voice Workflow',
       description: 'Custom ComfyUI workflow to generate voice',
@@ -106,7 +146,7 @@ export async function getDynamicComfyuiWorkflows(): Promise<ClapWorkflow[]> {
         [genericPrompt.id]: genericPrompt.defaultValue,
       },
     },
-    {
+    musicWorkflow || {
       id: 'comfyui://settings.comfyWorkflowForMusic',
       label: 'Custom Music Workflow',
       description: 'Custom ComfyUI workflow to generate music',
@@ -124,7 +164,7 @@ export async function getDynamicComfyuiWorkflows(): Promise<ClapWorkflow[]> {
         [genericPrompt.id]: genericPrompt.defaultValue,
       },
     },
-    {
+    soundWorkflow || {
       id: 'comfyui://settings.comfyWorkflowForSound',
       label: 'Custom Sound Workflow',
       description: 'Custom ComfyUI workflow to generate sound',
