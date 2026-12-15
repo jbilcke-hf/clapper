@@ -14,14 +14,12 @@ import { BasicCredentials, CallWrapper, ComfyApi } from '@saintno/comfyui-sdk'
 import { decodeOutput } from '@/lib/utils/decodeOutput'
 import { ClapperComfyUiInputIds } from './types'
 import { createPromptBuilder } from './createPromptBuilder'
-import { ComfyUIWorkflowApiGraph } from './graph'
+import { ComfyUIWorkflowApiGraph } from './graph'; import {  extractBase64Image,  formatComfyUiError,  getComfyUiClientId,  pickComfyUiAssets,} from './comfyUiHelpers'
 
 export async function resolveSegment(
   request: ResolveRequest
 ): Promise<TimelineSegment> {
-  if (!request.settings.comfyUiClientId) {
-    throw new Error(`Missing client id for "ComfyUI"`)
-  }
+  /* ComfyUI only uses the client id to route websocket messages, so auto-generate one when the setting is empty (the default) instead of failing every local generation. */ const comfyUiClientId = getComfyUiClientId(request.settings.comfyUiClientId)
 
   const segment: TimelineSegment = { ...request.segment }
 
@@ -35,7 +33,7 @@ export async function resolveSegment(
   // https://github.com/tctien342/comfyui-sdk/blob/main/examples/example-t2i.ts
   const api = new ComfyApi(
     request.settings.comfyUiApiUrl || 'http://localhost:8188',
-    request.settings.comfyUiClientId,
+    comfyUiClientId,
 
     // HTTP Auth is optional
     // also in the future, we might support other things (bearer tokens?)
@@ -92,7 +90,7 @@ export async function resolveSegment(
       [ClapperComfyUiInputIds.SEED, generateSeed()],
       [
         ClapperComfyUiInputIds.IMAGE,
-        request.prompts.video.image.split(';base64,')?.[1],
+        extractBase64Image(request.prompts.video.image),
       ],
     ]
 
@@ -115,7 +113,7 @@ export async function resolveSegment(
         .id as string
     )
 
-    const pipeline = new CallWrapper(api, comfyApiWorkflowPromptBuilder)
+    let pipelineError: unknown = null; const pipeline = new CallWrapper(api, comfyApiWorkflowPromptBuilder)
       .onPending(() => console.log('Task is pending'))
       .onStart(() => console.log('Task is started'))
       .onPreview((blob) => console.log(blob))
@@ -125,13 +123,11 @@ export async function resolveSegment(
       .onProgress((info) =>
         console.log('Processing node', info.node, `${info.value}/${info.max}`)
       )
-      .onFailed((err) => console.log('Task is failed', err))
+      .onFailed((err) => { console.log('Task is failed', err); pipelineError = err })
 
     const rawOutput = await pipeline.run()
 
-    if (!rawOutput) {
-      throw new Error(`failed to run the pipeline (no output)`)
-    }
+    if (pipelineError) { throw new Error(`ComfyUI pipeline failed: ${formatComfyUiError(pipelineError)}`) } if (!rawOutput) { throw new Error(`failed to run the pipeline (no output)`) }
 
     const getAssetPaths = (rawOutput) => {
       if (clapWorkflow.category == ClapWorkflowCategory.VIDEO_GENERATION) {
@@ -152,13 +148,13 @@ export async function resolveSegment(
 
     const assetPath = assetPaths.at(0)
     if (!assetPath) {
-      throw new Error(`failed to run the pipeline (no image)`)
+      throw new Error(`ComfyUI finished but produced no image/video asset (output keys: ${Object.keys(rawOutput[ClapperComfyUiInputIds.OUTPUT] ?? {}).join(', ') || 'none'}). Check that the workflow output node is a Save Image / Save Video node.`)
     }
 
     // TODO: check what the imagePath looks like exactly
     const assetUrl = await decodeOutput(assetPath)
 
-    console.log(`assetUrl:`, assetPath)
+    console.log(`assetUrl length:`, assetUrl?.length)
     segment.assetUrl = assetUrl
     segment.assetSourceType = ClapAssetSource.DATA
 
