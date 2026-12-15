@@ -129,20 +129,7 @@ export async function resolveSegment(
 
     if (pipelineError) { throw new Error(`ComfyUI pipeline failed: ${formatComfyUiError(pipelineError)}`) } if (!rawOutput) { throw new Error(`failed to run the pipeline (no output)`) }
 
-    const getAssetPaths = (rawOutput) => {
-      if (clapWorkflow.category == ClapWorkflowCategory.VIDEO_GENERATION) {
-        return (
-          rawOutput[ClapperComfyUiInputIds.OUTPUT]?.videos ||
-          rawOutput[ClapperComfyUiInputIds.OUTPUT]?.gifs ||
-          rawOutput[ClapperComfyUiInputIds.OUTPUT]?.images
-        ).map((asset: any) => api.getPathImage(asset))
-      } else {
-        return rawOutput[ClapperComfyUiInputIds.OUTPUT]?.images.map(
-          (img: any) => api.getPathImage(img)
-        )
-      }
-    }
-    const assetPaths = getAssetPaths(rawOutput)
+    const getAssetPaths = (rawOutput) => pickComfyUiAssets(rawOutput[ClapperComfyUiInputIds.OUTPUT], clapWorkflow.category == ClapWorkflowCategory.VIDEO_GENERATION).map((asset: any) => api.getPathImage(asset)); const assetPaths = getAssetPaths(rawOutput)
 
     console.log(`assetPaths:`, assetPaths)
 
